@@ -1,0 +1,21 @@
+description: Reserving a slot that is already taken answers 409 Conflict
+name: reserve_taken_slot
+request:
+  method: POST
+  url: /slots/2/reservations
+  headers:
+    Content-Type: application/json
+  body:
+    patientId: 7
+  matchers:
+    headers:
+      - key: Content-Type
+        regex: "application/json.*"
+        regexType: as_string
+response:
+  status: 409
+  headers:
+    Content-Type: application/json
+  body:
+    status: 409
+    message: "Ce créneau n'est plus disponible"

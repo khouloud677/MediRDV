@@ -1,0 +1,13 @@
+{
+  "type": "APPOINTMENT_CREATED",
+  "appointmentId": 100,
+  "patientId": 2,
+  "patientName": "Khouloud Ben Ali",
+  "doctorUserId": 3,
+  "doctorName": "Dr Sami Ben Salah",
+  "specialty": "Cardiologie",
+  "startTime": "2030-01-02T09:00:00Z",
+  "endTime": "2030-01-02T09:30:00Z",
+  "occurredAt": "2030-01-01T10:00:00Z",
+  "actorRole": "PATIENT"
+}

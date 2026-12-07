@@ -1,0 +1,16 @@
+description: Confirming a live reservation answers 204
+name: confirm_reservation
+request:
+  method: POST
+  url: /slots/1/reservations/11111111-1111-1111-1111-111111111111/confirm
+  headers:
+    Content-Type: application/json
+  body:
+    appointmentId: 100
+  matchers:
+    headers:
+      - key: Content-Type
+        regex: "application/json.*"
+        regexType: as_string
+response:
+  status: 204

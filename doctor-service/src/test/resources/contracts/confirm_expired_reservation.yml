@@ -1,0 +1,21 @@
+description: Confirming an expired reservation answers 410 Gone
+name: confirm_expired_reservation
+request:
+  method: POST
+  url: /slots/3/reservations/22222222-2222-2222-2222-222222222222/confirm
+  headers:
+    Content-Type: application/json
+  body:
+    appointmentId: 100
+  matchers:
+    headers:
+      - key: Content-Type
+        regex: "application/json.*"
+        regexType: as_string
+response:
+  status: 410
+  headers:
+    Content-Type: application/json
+  body:
+    status: 410
+    message: "La réservation a expiré"

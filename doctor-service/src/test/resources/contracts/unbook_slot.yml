@@ -1,0 +1,9 @@
+description: Freeing a booked slot (cancel / reschedule) answers 204
+name: unbook_slot
+request:
+  method: DELETE
+  urlPath: /slots/1/booking
+  queryParameters:
+    appointmentId: 100
+response:
+  status: 204

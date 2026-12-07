@@ -1,0 +1,7 @@
+description: Releasing a reservation is idempotent and answers 204
+name: release_reservation
+request:
+  method: DELETE
+  url: /slots/1/reservations/11111111-1111-1111-1111-111111111111
+response:
+  status: 204
