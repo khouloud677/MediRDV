@@ -81,6 +81,29 @@ Checks: Eureka http://localhost:8761 (all 6 services + gateway) · RabbitMQ http
 5. **Admin**: statistics (fed by Kafka), manage specialties, doctors, patients, monitor appointments.
 6. Show RabbitMQ management (exchange/queue) and Eureka.
 
+### Show the service flow in terminals and Postman
+Start each Spring service in its own terminal using the commands above. When a request is made through port `8080`, the gateway prints `[FLOW][GATEWAY] IN/OUT`; the participating services print matching `[FLOW]` stages. For a booking, point out these messages in order:
+
+1. Gateway routes `POST /api/appointments` to `appointment-service`.
+2. `appointment-service` logs `BOOKING START`, then `REQUEST doctor-service action=reserve`.
+3. `doctor-service` logs `SLOT_RESERVED`; appointment-service logs the reserve response, saves `PENDING`, then requests confirmation.
+4. Doctor-service logs `SLOT_BOOKED`; appointment-service logs `CONFIRMED` and `OUTBOX QUEUED`.
+5. The outbox relay logs `RABBIT_SENT` and `KAFKA_ACKNOWLEDGED`.
+6. `notification-service` logs `RABBIT_RECEIVED`, `SAVED`, and an `SSE_BROADCAST` attempt; `analytics-service` logs `KAFKA_RECEIVED` and `RECORDED`.
+
+The logs show event type and IDs, not credentials or message contents. `SSE_BROADCAST result=OK` means a connected stream received the event; `FAIL_ZERO_SUBSCRIBER` means no browser/client was listening at that moment. RabbitMQ and Kafka are asynchronous, so those last service logs may appear shortly after the HTTP response.
+
+For a Postman demonstration, set `baseUrl` to `http://localhost:8080`:
+
+1. `POST {{baseUrl}}/api/auth/login`, JSON body `{"email":"khouloud@medical.tn","password":"Patient123!"}`. Copy `token` from the response into a `patientToken` environment variable.
+2. With Bearer token `{{patientToken}}`, call `GET {{baseUrl}}/api/doctors?size=20`; choose a doctor ID.
+3. Call `GET {{baseUrl}}/api/doctors/{{doctorId}}/slots?from={{fromUtc}}&to={{toUtc}}`, using future ISO-8601 UTC timestamps. Choose a slot whose status is `AVAILABLE`.
+4. Call `POST {{baseUrl}}/api/appointments` with Bearer token `{{patientToken}}`, header `Idempotency-Key: demo-booking-001`, and JSON body `{"slotId":123}` (replace `123` with the selected slot ID). Expect `201 Created` and `CONFIRMED`.
+5. Call `GET {{baseUrl}}/api/appointments/mine` and `GET {{baseUrl}}/api/notifications` with the patient token. Log in as the doctor and admin to obtain their tokens; use them with the same notifications endpoint and `GET {{baseUrl}}/api/analytics/stats`, respectively.
+6. To demonstrate conflict handling, try booking the same slot with a **different** `Idempotency-Key`; expect `409 Conflict`. Reusing the original key demonstrates a safe idempotent retry instead.
+
+Use the gateway URL for public API calls. Do not call `/api/slots/{id}/reservations` or its confirm endpoint from Postman: these internal doctor-service endpoints are deliberately blocked at the gateway and are called by `appointment-service` through Eureka.
+
 ## Tests
 ```bash
 mvn test                    # all modules

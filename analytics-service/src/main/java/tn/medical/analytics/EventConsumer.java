@@ -21,15 +21,18 @@ public class EventConsumer {
     @KafkaListener(topics = "${app.kafka-topic}")
     public void on(String payload) throws Exception {
         JsonNode n = mapper.readTree(payload);
+        String type = n.path("type").asText();
+        long appointmentId = n.path("appointmentId").asLong();
+        log.info("[FLOW][ANALYTICS] KAFKA_RECEIVED event={} appointmentId={}", type, appointmentId);
         repo.save(EventLog.builder()
-                .type(n.path("type").asText())
-                .appointmentId(n.path("appointmentId").asLong())
+                .type(type)
+                .appointmentId(appointmentId)
                 .doctorUserId(n.path("doctorUserId").asLong())
                 .doctorName(n.path("doctorName").asText(null))
                 .specialty(n.path("specialty").asText(null))
                 .startTime(Instant.parse(n.path("startTime").asText()))
                 .occurredAt(Instant.parse(n.path("occurredAt").asText()))
                 .build());
-        log.info("Recorded {} for appointment {}", n.path("type").asText(), n.path("appointmentId").asLong());
+        log.info("[FLOW][ANALYTICS] RECORDED event={} appointmentId={}", type, appointmentId);
     }
 }

@@ -28,9 +28,11 @@ public class NotificationService {
     /** RabbitMQ consumer. Blocking here is fine: it runs on the AMQP listener thread, not on an event loop. */
     @RabbitListener(queues = "${app.messaging.queue}")
     public void onEvent(AppointmentEvent ev) {
+        log.info("[FLOW][NOTIFICATION] RABBIT_RECEIVED event={} appointmentId={}", ev.type(), ev.appointmentId());
         List<Notification> list = build(ev);
         repo.saveAll(list).doOnNext(this::emit).then().block();
-        log.info("{} -> {} notification(s) for appointment {}", ev.type(), list.size(), ev.appointmentId());
+        log.info("[FLOW][NOTIFICATION] SAVED event={} count={} appointmentId={}",
+                ev.type(), list.size(), ev.appointmentId());
     }
 
     /** One message for the patient, one for the doctor. Pure function: easy to unit test. */
@@ -60,7 +62,11 @@ public class NotificationService {
                         .appointmentId(ev.appointmentId()).createdAt(now).build());
     }
 
-    private synchronized void emit(Notification n) { live.tryEmitNext(n); }
+    private synchronized void emit(Notification n) {
+        Sinks.EmitResult result = live.tryEmitNext(n);
+        log.info("[FLOW][NOTIFICATION] SSE_BROADCAST recipientId={} appointmentId={} result={}",
+                n.getRecipientId(), n.getAppointmentId(), result);
+    }
 
     public Flux<Notification> liveFor(Long userId) {
         return live.asFlux().filter(n -> userId.equals(n.getRecipientId()));

@@ -1,5 +1,7 @@
 package tn.medical.doctor;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -16,6 +18,7 @@ import java.util.UUID;
 
 @Service
 public class SlotService {
+    private static final Logger log = LoggerFactory.getLogger(SlotService.class);
 
     private final SlotRepository slots;
     private final DoctorRepository doctors;
@@ -42,7 +45,9 @@ public class SlotService {
             if (!slots.existsByDoctorIdAndStartTime(doctor.getId(), t))
                 toSave.add(Slot.builder().doctorId(doctor.getId()).startTime(t).endTime(t.plus(step)).build());
         }
-        return slots.saveAll(toSave).stream().map(SlotDto::of).toList();
+        List<Slot> saved = slots.saveAll(toSave);
+        log.info("[FLOW][DOCTOR] SLOTS_CREATED doctorId={} count={}", doctor.getId(), saved.size());
+        return saved.stream().map(SlotDto::of).toList();
     }
 
     @Transactional
@@ -60,18 +65,28 @@ public class SlotService {
     public ReservationResponse reserve(Long slotId, Long patientId) {
         slots.findById(slotId).orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Créneau introuvable"));
         String rid = UUID.randomUUID().toString();
-        if (slots.tryReserve(slotId, rid, patientId, ttl) == 0)
+        if (slots.tryReserve(slotId, rid, patientId, ttl) == 0) {
+            log.warn("[FLOW][DOCTOR] RESERVATION_REJECTED slotId={} reason=not-available", slotId);
             throw new ApiException(HttpStatus.CONFLICT, "Ce créneau n'est plus disponible");
+        }
         Slot s = slots.findById(slotId).orElseThrow();
         Doctor d = doctors.findById(s.getDoctorId()).orElseThrow();
+        log.info("[FLOW][DOCTOR] SLOT_RESERVED slotId={} doctorId={} expiresAt={}",
+                slotId, d.getId(), s.getReservedUntil());
         return new ReservationResponse(rid, s.getReservedUntil(), SlotDto.of(s), DoctorDto.of(d));
     }
 
     @Transactional
     public void confirm(Long slotId, String rid, Long appointmentId) {
-        if (slots.tryConfirm(slotId, rid, appointmentId) == 1) return;
+        if (slots.tryConfirm(slotId, rid, appointmentId) == 1) {
+            log.info("[FLOW][DOCTOR] SLOT_BOOKED slotId={} appointmentId={}", slotId, appointmentId);
+            return;
+        }
         Slot s = slots.findById(slotId).orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Créneau introuvable"));
-        if (s.getStatus() == SlotStatus.BOOKED && appointmentId.equals(s.getAppointmentId())) return; // idempotent retry
+        if (s.getStatus() == SlotStatus.BOOKED && appointmentId.equals(s.getAppointmentId())) {
+            log.info("[FLOW][DOCTOR] SLOT_ALREADY_BOOKED slotId={} appointmentId={}", slotId, appointmentId);
+            return; // idempotent retry
+        }
         boolean holdLost = s.getStatus() == SlotStatus.AVAILABLE
                 || (s.getStatus() == SlotStatus.RESERVED && rid.equals(s.getReservationId()));
         if (holdLost) throw new ApiException(HttpStatus.GONE, "La réservation a expiré");
@@ -79,10 +94,17 @@ public class SlotService {
     }
 
     @Transactional
-    public void release(Long slotId, String rid) { slots.release(slotId, rid); }
+    public void release(Long slotId, String rid) {
+        int released = slots.release(slotId, rid);
+        log.info("[FLOW][DOCTOR] RESERVATION_RELEASE slotId={} changed={}", slotId, released);
+    }
 
     @Transactional
-    public void unbook(Long slotId, Long appointmentId) { slots.unbook(slotId, appointmentId); }
+    public void unbook(Long slotId, Long appointmentId) {
+        int released = slots.unbook(slotId, appointmentId);
+        log.info("[FLOW][DOCTOR] SLOT_UNBOOKED slotId={} appointmentId={} changed={}",
+                slotId, appointmentId, released);
+    }
 
     @Scheduled(fixedDelay = 30_000)
     @Transactional

@@ -46,11 +46,14 @@ public class BookingService {
     // ------------------------------------------------------------------ book
 
     public Appointment book(CurrentUser user, Long slotId, String idempotencyKey) {
+        log.info("[FLOW][BOOKING] START patientId={} slotId={}", user.id(), slotId);
         if (idempotencyKey != null) {
             var existing = repo.findByPatientIdAndIdempotencyKey(user.id(), idempotencyKey);
             if (existing.isPresent()) {
                 if (existing.get().getStatus() == FAILED)
                     throw new ApiException(HttpStatus.CONFLICT, "La tentative précédente a échoué, veuillez réessayer");
+                log.info("[FLOW][BOOKING] IDEMPOTENT_REPLAY appointmentId={} keyPresent=true",
+                        existing.get().getId());
                 return existing.get();   // retry of an already-processed request: same answer, no second booking
             }
         }
@@ -69,32 +72,46 @@ public class BookingService {
                 .slotId(slotId).reservationId(r.reservationId())
                 .startTime(r.slot().startTime()).endTime(r.slot().endTime())
                 .status(PENDING).idempotencyKey(idempotencyKey).build()));
+        log.info("[FLOW][BOOKING] PENDING_SAVED appointmentId={} slotId={}", pending.getId(), slotId);
 
         try {
+            log.info("[FLOW][BOOKING] REQUEST doctor-service action=confirm appointmentId={} slotId={}",
+                    pending.getId(), slotId);
             doctor.confirm(slotId, r.reservationId(), pending.getId());
+            log.info("[FLOW][BOOKING] RESPONSE doctor-service action=confirm result=BOOKED appointmentId={} slotId={}",
+                    pending.getId(), slotId);
         } catch (DoctorCallException e) {
+            log.warn("[FLOW][BOOKING] CONFIRM_FAILED appointmentId={} slotId={} doctorStatus={}",
+                    pending.getId(), slotId, e.status());
             markFailed(pending);
             if (e.status() != 410) safeRelease(slotId, r.reservationId());
             throw new ApiException(HttpStatus.CONFLICT, e.status() == 410
                     ? "La réservation a expiré, veuillez réessayer" : "Ce créneau n'est plus disponible");
         } catch (RestClientException e) {
+            log.error("[FLOW][BOOKING] DOCTOR_SERVICE_UNAVAILABLE action=confirm appointmentId={} slotId={}",
+                    pending.getId(), slotId);
             markFailed(pending);
             safeRelease(slotId, r.reservationId());   // if this fails too, the hold expires on its own
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "Service des médecins indisponible");
         }
 
-        return tx.execute(s -> {
+        Appointment confirmed = tx.execute(s -> {
             pending.setStatus(CONFIRMED);
             Appointment saved = repo.save(pending);
             addOutbox(AppointmentEvent.CREATED, saved, "PATIENT");
             return saved;
         });
+        log.info("[FLOW][BOOKING] CONFIRMED appointmentId={} slotId={} event={}",
+                confirmed.getId(), slotId, AppointmentEvent.CREATED);
+        return confirmed;
     }
 
     // ------------------------------------------------------------------ cancel
 
     public Appointment cancel(CurrentUser user, Long id) {
         Appointment a = find(id);
+        log.info("[FLOW][BOOKING] CANCEL_START appointmentId={} slotId={} actorRole={}",
+                id, a.getSlotId(), user.role());
         authorize(user, a);
         if (a.getStatus() != CONFIRMED) throw new ApiException(HttpStatus.CONFLICT, "Ce rendez-vous ne peut plus être annulé");
         if ("PATIENT".equals(user.role())) enforceNotice(a);
@@ -102,12 +119,15 @@ public class BookingService {
         try { doctor.unbook(a.getSlotId(), a.getId()); }   // idempotent on the doctor side
         catch (RestClientException e) { throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "Service des médecins indisponible"); }
 
-        return tx.execute(s -> {
+        Appointment cancelled = tx.execute(s -> {
             a.setStatus(CANCELLED);
             Appointment saved = repo.save(a);
             addOutbox(AppointmentEvent.CANCELLED, saved, user.role());
             return saved;
         });
+        log.info("[FLOW][BOOKING] CANCELLED appointmentId={} slotId={} event={}",
+                cancelled.getId(), cancelled.getSlotId(), AppointmentEvent.CANCELLED);
+        return cancelled;
     }
 
     // ------------------------------------------------------------------ reschedule
@@ -115,6 +135,8 @@ public class BookingService {
     /** New slot is secured first; the old one is only released after the appointment points to the new one. */
     public Appointment reschedule(CurrentUser user, Long id, Long newSlotId) {
         Appointment a = find(id);
+        log.info("[FLOW][BOOKING] RESCHEDULE_START appointmentId={} oldSlotId={} newSlotId={}",
+                id, a.getSlotId(), newSlotId);
         if (!a.getPatientId().equals(user.id())) throw new ApiException(HttpStatus.FORBIDDEN, "Accès refusé");
         if (a.getStatus() != CONFIRMED) throw new ApiException(HttpStatus.CONFLICT, "Ce rendez-vous ne peut plus être déplacé");
         if (a.getSlotId().equals(newSlotId)) throw new ApiException(HttpStatus.CONFLICT, "Choisissez un autre créneau");
@@ -147,6 +169,8 @@ public class BookingService {
         });
         try { doctor.unbook(oldSlot, saved.getId()); }
         catch (RuntimeException e) { log.warn("Could not free old slot {} (will stay BOOKED until fixed manually)", oldSlot, e); }
+        log.info("[FLOW][BOOKING] RESCHEDULED appointmentId={} oldSlotId={} newSlotId={} event={}",
+                saved.getId(), oldSlot, newSlotId, AppointmentEvent.RESCHEDULED);
         return saved;
     }
 
@@ -154,14 +178,20 @@ public class BookingService {
 
     private Reservation reserve(Long slotId, Long patientId) {
         try {
-            return doctor.reserve(slotId, patientId);
+            log.info("[FLOW][BOOKING] REQUEST doctor-service action=reserve slotId={}", slotId);
+            Reservation reservation = doctor.reserve(slotId, patientId);
+            log.info("[FLOW][BOOKING] RESPONSE doctor-service action=reserve result=RESERVED slotId={} doctorId={} expiresAt={}",
+                    slotId, reservation.doctor().id(), reservation.expiresAt());
+            return reservation;
         } catch (DoctorCallException e) {
+            log.warn("[FLOW][BOOKING] RESERVE_REJECTED slotId={} doctorStatus={}", slotId, e.status());
             throw switch (e.status()) {
                 case 409 -> new ApiException(HttpStatus.CONFLICT, "Ce créneau vient d'être réservé");
                 case 404 -> new ApiException(HttpStatus.NOT_FOUND, "Créneau introuvable");
                 default -> new ApiException(HttpStatus.BAD_GATEWAY, "Erreur du service des médecins");
             };
         } catch (RestClientException e) {
+            log.error("[FLOW][BOOKING] DOCTOR_SERVICE_UNAVAILABLE action=reserve slotId={}", slotId);
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "Service des médecins indisponible");
         }
     }
@@ -202,6 +232,7 @@ public class BookingService {
         try {
             outbox.save(OutboxEvent.builder().type(type).aggregateId(String.valueOf(a.getId()))
                     .payload(mapper.writeValueAsString(AppointmentEvent.of(type, a, actorRole))).build());
+            log.info("[FLOW][OUTBOX] QUEUED event={} appointmentId={}", type, a.getId());
         } catch (JsonProcessingException e) {
             throw new IllegalStateException(e);
         }

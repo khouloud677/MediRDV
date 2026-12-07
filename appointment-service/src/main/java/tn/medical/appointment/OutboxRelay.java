@@ -46,10 +46,14 @@ public class OutboxRelay {
                 Message msg = MessageBuilder.withBody(e.getPayload().getBytes(StandardCharsets.UTF_8))
                         .setContentType(MessageProperties.CONTENT_TYPE_JSON).build();
                 rabbit.send(exchange, ev.routingKey(), msg);
+                log.info("[FLOW][OUTBOX] RABBIT_SENT event={} appointmentId={} exchange={} routingKey={}",
+                        ev.type(), e.getAggregateId(), exchange, ev.routingKey());
                 kafka.send(topic, e.getAggregateId(), e.getPayload()).get(5, TimeUnit.SECONDS);
+                log.info("[FLOW][OUTBOX] KAFKA_ACKNOWLEDGED event={} appointmentId={} topic={}",
+                        ev.type(), e.getAggregateId(), topic);
                 e.setPublishedAt(Instant.now());
             } catch (Exception ex) {
-                log.warn("Outbox publish failed for event {} - will retry: {}", e.getId(), ex.toString());
+                log.warn("[FLOW][OUTBOX] PUBLISH_FAILED outboxId={} - retrying: {}", e.getId(), ex.toString());
                 return;   // keep ordering: retry from this event on the next tick
             }
         }
